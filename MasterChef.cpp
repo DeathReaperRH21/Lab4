@@ -9,7 +9,7 @@
 #include <time.h>
 #include <string>
 #include "StepList.h"
-
+#define TIMER_SIGNAL (SIGRTMIN + 2)
 using namespace std;
 
 StepList* recipeSteps;
@@ -67,7 +67,9 @@ void makeTimer( Step *timerID, int expire) // Given
     te.sigev_signo = SIGRTMIN;
     te.sigev_value.sival_ptr = timerID;
     timer_create(CLOCK_REALTIME, &te, &(timerID->t_id));
-
+    if (timer_create(CLOCK_REALTIME, &te, &(timerID->t_id)) == -1) {
+        perror("timer_create");
+    }
     its.it_interval.tv_sec = 0;
     its.it_interval.tv_nsec = 0;
     its.it_value.tv_sec = expire;
@@ -87,16 +89,17 @@ static void timerHandler( int sig, siginfo_t *si, void *uc )
 
 	/* TODO This Section - 2 */
 	// Officially complete the step using completedSteps and completeCount
-
 	// Ready to remove that dependency, call the trigger for the appropriate handler
 	/* End Section - 2 */
 	// Mark step as completed
 	comp_item->PrintComplete();
-	completedSteps->push_back(comp_item->stepNum);
+	completedSteps->push_back(comp_item->id);
 	completeCount++;
-
-	// Trigger dependency removal
-	kill(getpid(), SIGUSR1);
+	// Trigger the dependency removal handler
+	raise(SIGUSR1);
+	ofstream trace("trace.txt", ios::app);
+	trace << "Timer expired for step " << comp_item->id << endl;
+	trace.close();
 }
 
 // Removes the copmleted steps from the dependency list of the step list.
@@ -106,10 +109,13 @@ void RemoveDepHandler(int sig) {
 	/* TODO This Section - 3 */
 	// Foreach step that has been completed since last run, remove it as a dependency
 	/* End Section - 3 */
-	for (int i = 0; i < completedSteps->size(); ++i) {
+	for (size_t i = 0; i < completedSteps->size(); ++i) {
 		int stepNum = completedSteps->at(i);
 		recipeSteps->RemoveDependency(stepNum);
 }
+	ofstream trace("trace.txt", ios::app);
+	trace << "SIGUSR1 received. Removing dependencies." << endl;
+	trace.close();
 
 	// Clear completed steps after processing
 	completedSteps->clear();
@@ -131,11 +137,17 @@ int main(int argc, char **argv)
 	completedSteps = new vector<int>();
 	recipeSteps = new StepList(input_file);
 
+	sigset_t mask;
+	sigemptyset(&mask);
+	sigaddset(&mask, TIMER_SIGNAL);
+	sigprocmask(SIG_UNBLOCK, &mask, NULL);
+
     /* Set up signal handler. */
-    struct sigaction sa;
-    sa.sa_flags = SA_SIGINFO;
-    sa.sa_sigaction = timerHandler;
-    sigemptyset(&sa.sa_mask);
+	struct sigaction sa;
+	sa.sa_flags = SA_SIGINFO;
+	sa.sa_sigaction = timerHandler;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGRTMIN + 2, &sa, NULL);
 
 	/* TODO This Section - 1 */
 	// Associate the signal SIGRTMIN with the sa using the sigaction function
@@ -149,17 +161,20 @@ int main(int argc, char **argv)
 	signal(SIGUSR1, RemoveDepHandler);
 	// Until all steps have been completed, check if steps are ready to be run and create a timer for them if so
 	/* End Section - 1 */
-	while (completeCount < recipeSteps->GetTotalStepCount()) {
+	while (completeCount < recipeSteps->Count()) {
 		vector<Step*> readySteps = recipeSteps->GetReadySteps();
 		for (Step* step : readySteps) {
-			if (!step->started) {
-				step->started = true;
-				cout << "Starting step " << step->stepNum << ": " << step->description << endl;
-				makeTimer(step, step->timeMinutes * 60); // convert minutes to seconds
+			if (!step->running) {
+				step->running = true; 
+				//cout << "Starting step " << step->id << ": " << step->description << endl;
+				// cerr << "DEBUG: completeCount = " << completeCount << endl;
+				// cerr << "DEBUG: Starting timer for step " << step->id << endl;
+				makeTimer(step, step->duration);    	
+	}
+
 			}
 		}
 
 		sleep(1); // avoid busy waiting
-	}
 	cout << "Enjoy!" << endl;
 }
